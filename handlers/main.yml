@@ -1,18 +1,24 @@
 # code: language=ansible
 # vim: set filetype=yaml.ansible :
 ---
-- name: "docker compose up"
-  community.docker.docker_compose_v2:
-    state: present
-    project_src: "{{ victoriametrics_docker_compose_root_folder }}"
-
+# Scrape file changes still require a restart. Compose changes are applied by
+# the install tasks without an unconditional extra restart.
 - name: "docker compose restart victoriametrics"
   community.docker.docker_compose_v2:
     project_src: "{{ victoriametrics_docker_compose_root_folder }}"
     state: restarted
     services:
       - "{{ victoriametrics_docker_compose_container_name }}"
+  when: >-
+    not victoriametrics_docker_compose_vmalert_enabled or
+    victoriametrics_docker_compose_vmalert_validate_result.rc | default(1) == 0 or
+    victoriametrics_docker_compose_vmalert_validate_result.skipped | default(false)
 
-- name: "docker compose restart vmalert"
+- name: "docker compose reload vmalert"
   ansible.builtin.include_tasks:
-    file: restart_vmalert.yml
+    file: reload_vmalert.yml
+  when:
+    - victoriametrics_docker_compose_vmalert_enabled
+    - >-
+      victoriametrics_docker_compose_vmalert_validate_result.rc | default(1) == 0 or
+      victoriametrics_docker_compose_vmalert_validate_result.skipped | default(false)

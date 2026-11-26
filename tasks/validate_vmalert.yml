@@ -1,0 +1,23 @@
+# code: language=ansible
+# vim: set filetype=yaml.ansible :
+---
+- name: "find vmalert rules for validation"
+  ansible.builtin.find:
+    paths: "{{ victoriametrics_docker_compose_vmalert_rules_path }}"
+    patterns: '*.yml'
+  register: victoriametrics_docker_compose_vmalert_rules_for_validation
+
+# vmalert -dryRun rejects an empty rule set; the default role has no rules.
+# Compose run uses the target image, volumes and environment without requiring
+# an existing running container or starting the dependent services.
+- name: "validate vmalert configs"
+  ansible.builtin.command:
+    argv: >-
+      {{ ['docker', 'compose', 'run', '--rm', '--no-deps',
+          '--entrypoint', '/vmalert-prod', victoriametrics_docker_compose_vmalert_container_name]
+         + victoriametrics_docker_compose_vmalert_commands + ['--dryRun'] }}
+    chdir: "{{ victoriametrics_docker_compose_root_folder }}"
+  register: victoriametrics_docker_compose_vmalert_validate_result
+  changed_when: false
+  when: victoriametrics_docker_compose_vmalert_rules_for_validation.matched > 0
+  no_log: true

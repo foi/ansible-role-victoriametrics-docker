@@ -1,0 +1,90 @@
+# code: language=ansible
+# vim: set filetype=yaml.ansible :
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars_files:
+    - "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}/defaults/main.yml"
+    - "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}/vars/main.yml"
+  tasks:
+    - name: "reject unauthenticated reload"
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8880/-/reload
+        method: POST
+        status_code: 401
+
+    - name: "reject incorrect reload key"
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8880/-/reload
+        method: POST
+        body_format: form-urlencoded
+        body:
+          authKey: incorrect-key
+        status_code: 401
+
+    - name: "read generated reload key"
+      ansible.builtin.slurp:
+        src: "{{ victoriametrics_docker_compose_vmalert_reload_auth_key_path }}"
+      register: reload_key_file
+      no_log: true
+
+    - name: "accept authenticated reload"
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8880/-/reload
+        method: POST
+        body_format: form-urlencoded
+        body:
+          authKey: "{{ reload_key_file.content | b64decode }}"
+        status_code: 200
+      no_log: true
+
+    - name: "check loaded alert rules"
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8880/api/v1/rules
+        return_content: true
+      register: loaded_rules
+      until: loaded_rules.json.data.groups | length == 1
+      retries: 5
+      delay: 1
+
+    - name: "ingest a test metric"
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8428/api/v1/import/prometheus
+        method: POST
+        body: 'role_smoke_test{source="molecule"} 1'
+        status_code: 204
+
+    - name: "flush ingested metrics"
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8428/internal/force_flush
+        method: POST
+
+    - name: "query ingested metric"
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8428/api/v1/query?query=role_smoke_test&nocache=1
+        return_content: true
+      register: queried_metrics
+      until: queried_metrics.json.data.result | length == 1
+      retries: 10
+      delay: 2
+
+    - name: "check metric value"
+      ansible.builtin.assert:
+        that:
+          - queried_metrics.json.data.result[0].value[1] | float == 1
+
+    - name: "check self-scraping"
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8428/api/v1/query?query=up&nocache=1
+        return_content: true
+      register: scraped_metrics
+      until: >-
+        scraped_metrics.json.data.result | length > 0 and
+        scraped_metrics.json.data.result[0].value[1] | float == 1
+      retries: 10
+      delay: 2
+
+    - name: "check VictoriaMetrics health"
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8428/health
